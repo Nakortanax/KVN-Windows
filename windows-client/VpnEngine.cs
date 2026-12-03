@@ -329,6 +329,17 @@ internal sealed class VpnEngine : IDisposable
         const string prefix = "__CSQTT_EVENT__|";
         if (!line.StartsWith(prefix, StringComparison.Ordinal))
         {
+            // VPNSL 1.0.11: VK/TURN success does not imply GETCONF authorization.
+            if (line.Contains("device_mismatch", StringComparison.OrdinalIgnoreCase))
+            {
+                const string message = "CSQTT: сервер отклонил device_id. " +
+                    "Импортируйте профиль с зарегистрированным device_id. " +
+                    "Старую привязку на сервере не сбрасывайте.";
+                _lastClientError = message;
+                _configSource?.TrySetException(new InvalidOperationException(message));
+                Log?.Invoke("[GETCONF] " + message);
+                return;
+            }
             TryCaptureCredentialTransportEndpoints(line);
             TryCaptureTransportEndpoint(line);
             if (line.Contains("[ФАТАЛ]", StringComparison.OrdinalIgnoreCase) ||
@@ -372,6 +383,8 @@ internal sealed class VpnEngine : IDisposable
                     break;
                 case "ERROR":
                     var message = root.TryGetProperty("message", out var errorMessage) ? errorMessage.GetString().OrEmpty() : "Ошибка VPN";
+                    if (message.Contains("device_mismatch", StringComparison.OrdinalIgnoreCase))
+                        message = "Сервер отклонил устройство: требуется ранее зарегистрированный device_id.";
                     _lastClientError = message;
                     Log?.Invoke($"[ОШИБКА] {message}");
                     if (root.TryGetProperty("fatal", out var fatal) && fatal.GetBoolean())

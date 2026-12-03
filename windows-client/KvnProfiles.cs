@@ -16,7 +16,7 @@ public sealed class KvnProfileEntry
     public override string ToString() => Name;
 }
 
-internal sealed record CsqttImportedProfile(string Name, string Endpoint, string VkHashes, string Password);
+internal sealed record CsqttImportedProfile(string Name, string Endpoint, string VkHashes, string Password, string DeviceId = "");
 
 /// <summary>
 /// The Android KVN "kvn-csqtt" v1 JSON format. Import stores the *complete*
@@ -81,7 +81,18 @@ internal static class KvnProfileStore
         if (values.Any(value => !HashRegex.IsMatch(value)) ||
             values.Distinct(StringComparer.Ordinal).Count() != values.Count)
             throw new FormatException("Некорректные или повторяющиеся VK-хеши.");
-        return new CsqttImportedProfile(name, endpoint, string.Join(",", values), password);
+        // Preserve the registered server identity when supplied in an existing .kvn.
+        var deviceId = "";
+        if (element.TryGetProperty("device_id", out var idElement))
+        {
+            if (idElement.ValueKind != JsonValueKind.String)
+                throw new FormatException("device_id должен быть строкой.");
+            deviceId = (idElement.GetString() ?? "").Trim();
+            if (deviceId.Length > 128 ||
+                (deviceId.Length > 0 && !Regex.IsMatch(deviceId, @"^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant)))
+                throw new FormatException("Некорректный device_id в файле КВН.");
+        }
+        return new CsqttImportedProfile(name, endpoint, string.Join(",", values), password, deviceId);
     }
 
     public static KvnProfileEntry ImportCsqtt(string filename)

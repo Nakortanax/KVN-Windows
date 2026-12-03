@@ -47,6 +47,21 @@ internal static class KvnSelfTest
                 profile.Password != "TestPassword12345")
                 throw new InvalidOperationException("CSQTT profile parser mismatch.");
 
+            var withBoundId = sample.Replace(
+                "\"password\": \"TestPassword12345\"",
+                "\"password\": \"TestPassword12345\", \"device_id\": \"registered_1234\"");
+            if (KvnProfileStore.ParseCsqtt(withBoundId).DeviceId != "registered_1234")
+                throw new InvalidOperationException("Registered device id was not imported.");
+            if (!string.IsNullOrEmpty(profile.DeviceId))
+                throw new InvalidOperationException("Unbound profile unexpectedly rotated device ID.");
+            try
+            {
+                KvnProfileStore.ParseCsqtt(withBoundId.Replace(
+                    "registered_1234", "bad device id!"));
+                throw new InvalidOperationException("Invalid device ID was accepted.");
+            }
+            catch (FormatException) { /* Expected invalid device id */ }
+
             var bad = sample.Replace("example.test:46222", "example.test:99999");
             try
             {

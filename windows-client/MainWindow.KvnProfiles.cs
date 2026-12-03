@@ -107,6 +107,11 @@ public partial class MainWindow
         _settings.Peer = secret.Endpoint;
         _settings.Password = secret.Password;
         _settings.VkHashes = secret.VkHashes;
+        if (string.IsNullOrWhiteSpace(_settings.KvnDefaultDeviceId))
+            _settings.KvnDefaultDeviceId = _settings.DeviceId;
+        // Switching to a profile without a bound ID must restore this PC's own ID.
+        _settings.DeviceId = string.IsNullOrWhiteSpace(secret.DeviceId)
+            ? _settings.KvnDefaultDeviceId : secret.DeviceId;
         PeerBox.Text = secret.Endpoint;
         PasswordBox.Password = secret.Password;
         VkHashesBox.Text = secret.VkHashes;
