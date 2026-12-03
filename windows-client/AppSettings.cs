@@ -46,6 +46,7 @@ public sealed class AppSettings
     public string Password { get; set; } = "";
     [JsonIgnore] // DPAPI encrypted separately.
     public string VkHashes { get; set; } = "";
+    public bool VkLoginEnabled { get; set; } = true;
     public string VkHashMode { get; set; } = "manual";
     public int Workers { get; set; } = 18;
     public string TurnHost { get; set; } = "";
@@ -58,6 +59,8 @@ public sealed class AppSettings
     public string Fingerprint { get; set; } = "chrome";
     public string ClientIds { get; set; } = "8202606,6287487";
     public string DeviceId { get; set; } = Guid.NewGuid().ToString("N");
+    // Original Windows identity preserved separately from optional .kvn bound device.
+    public string KvnDefaultDeviceId { get; set; } = "";
 
     public string SshHost { get; set; } = "";
     public string SshUser { get; set; } = "root";
@@ -110,6 +113,8 @@ public static class SettingsStore
             var raw = File.ReadAllText(FilePath);
             var loaded = JsonSerializer.Deserialize<AppSettings>(raw, JsonOptions) ?? new AppSettings();
             if (string.IsNullOrWhiteSpace(loaded.DeviceId)) loaded.DeviceId = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrWhiteSpace(loaded.KvnDefaultDeviceId))
+                loaded.KvnDefaultDeviceId = loaded.DeviceId;
             loaded.Routes ??= [];
             loaded.KvnProfiles ??= [];
             loaded.Routes.RemoveAll(p => string.Equals(p.Id, "__VPNSL_FULL_TUNNEL__", StringComparison.Ordinal));

@@ -21,8 +21,18 @@ internal static class Program
         if (HasArgument(args, "--wpf-smoke-test"))
             return RunWpfSmokeTest();
 
+        using var instance = new System.Threading.Mutex(false, @"Global\KVN.Windows.SingleInstance.v1");
+        bool acquired = false;
         try
         {
+            try { acquired = instance.WaitOne(0); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired || KvnInstanceGuard.HasOtherInstance())
+            {
+                MessageBox.Show("Другой экземпляр КВН уже запущен. Закройте его и отключите VPN.",
+                    "КВН", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 4;
+            }
             BootstrapLog.Write("Creating WPF App instance.");
             var app = new App();
 
@@ -38,6 +48,7 @@ internal static class Program
             TryShowFatalMessage(ex);
             return 1;
         }
+        finally { if (acquired) instance.ReleaseMutex(); }
     }
 
     private static int RunBasicSmokeTest()

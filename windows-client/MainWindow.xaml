@@ -75,6 +75,14 @@
                       SelectionChanged="ActiveProfileSelector_SelectionChanged"/>
             <TextBlock x:Name="EmptyProfileHint" Text="Добавьте конфигурацию в левом меню" FontSize="12"
                        Foreground="{StaticResource Muted}" Margin="2,6,0,0" TextWrapping="Wrap"/>
+            <StackPanel x:Name="VkAuthPanel" HorizontalAlignment="Center" Margin="0,10,0,0">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Button Content="Войти в VK" Click="VkLogin_Click" Margin="0,0,6,0" Padding="12,5"/>
+                <Button Content="Выйти из VK" Click="VkLogout_Click" Padding="12,5"/>
+              </StackPanel>
+              <TextBlock x:Name="VkStatusText" Text="VK: требуется вход в аккаунт"
+                         Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+            </StackPanel>
           </StackPanel>
           <!-- The circle itself is the only connect/disconnect control. -->
           <Button Grid.Row="2" x:Name="ConnectButton" Click="ConnectButton_Click"

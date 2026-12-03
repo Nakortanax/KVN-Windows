@@ -15,8 +15,69 @@ internal sealed class KvnAwgTunnel
     private string? _ownedServiceName;
     private string? _ownedProfileCopy;
     public bool IsActive => _ownedServiceName is not null;
+    public string? TunnelName => _ownedServiceName?["AmneziaWGTunnel$".Length..];
 
-    public async Task ConnectAsync(string sourceProfile, CancellationToken cancellation = default)
+    internal static async Task AssertNoOtherAwgAsync(CancellationToken cancellation = default)
+    {
+        KvnInstanceGuard.AssertNoOtherInstance();
+        var activeServices = await RunPowerShellAsync(
+            "Get-Service -Name 'AmneziaWGTunnel$*','WireGuardTunnel$*' -ErrorAction SilentlyContinue | " +
+            "Where-Object {$_.Status -ne 'Stopped'} | Select-Object -ExpandProperty Name", cancellation);
+        if (!string.IsNullOrWhiteSpace(activeServices))
+            throw new InvalidOperationException("Другой туннель AmneziaWG/WireGuard ещё активен. Отключите его в исходном приложении.");
+    }
+
+    private static async Task RemoveVerifiedStoppedServiceAsync(string service, string copied, CancellationToken token)
+    {
+        if (await QueryServiceStatusAsync(service, token) != "STOPPED")
+            throw new InvalidOperationException("Служба не остановлена; автоматическая очистка запрещена.");
+        var command = "$s=Get-CimInstance Win32_Service | Where-Object {$_.Name -eq '" + service +
+                      "'}; if($s){$s.PathName}";
+        var image = await RunPowerShellAsync(command, token);
+        var parts = image.Split(" /tunnelservice ", 2, StringSplitOptions.TrimEntries);
+        if (parts.Length != 2 ||
+            !string.Equals(Path.GetFullPath(parts[1].Trim('"')), copied, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Оставшаяся служба не подтверждена как собственная служба КВН.");
+        var exe = parts[0].Trim('"');
+        if (!File.Exists(exe) || !string.Equals(Path.GetFileName(exe), "amneziawg.exe", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(exe))),
+                "C7EDC12D6319B72D233E96FB1D8C1963E0FD95226504F9A8430BD6D0C00EC3F9", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Не удалось подтвердить принадлежность движка оставшейся службы.");
+        KvnInstanceGuard.AssertNoOtherInstance();
+        if (await QueryServiceStatusAsync(service, token) != "STOPPED")
+            throw new InvalidOperationException("Состояние службы изменилось; очистка отменена.");
+        await RunExecutableAsync("sc.exe", ["delete", service], token);
+        for (var i = 0; i < 20; i++)
+        {
+            if (await QueryServiceStatusAsync(service, token) == "MISSING") return;
+            await Task.Delay(300, token);
+        }
+        throw new InvalidOperationException("Windows ещё удерживает удаляемую службу. Закройте окно служб и повторите.");
+    }
+
+    internal async Task<bool> HasFreshHandshakeAsync(long minimumEpoch = 0, CancellationToken token = default)
+    {
+        var name = TunnelName;
+        if (name is null) return false;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var output = await RunExecutableAsync(Path.Combine(AppContext.BaseDirectory, "awg.exe"),
+                ["show", name, "latest-handshakes"], timeout.Token);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return output.Split('\n').Any(line =>
+            {
+                var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                return fields.Length == 2 && long.TryParse(fields[1], out var ts) &&
+                    ts > 0 && ts >= minimumEpoch && now - ts is >= -5 and <= 180;
+            });
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    public async Task ConnectAsync(string sourceProfile, CancellationToken cancellation = default, Action<string>? log = null)
     {
         if (IsActive)
             throw new InvalidOperationException("Туннель КВН уже запущен.");
@@ -36,29 +97,23 @@ internal sealed class KvnAwgTunnel
             throw new InvalidOperationException(
                 "В сборке отсутствует проверенный движок AWG с WFP-защитой IPv6. Подключение запрещено.");
 
-        // Never install over the user's normal AmneziaWG service or a stale
-        // KVN service left running after a crash.
-        var activeServices = await RunPowerShellAsync(
-            "Get-Service -Name 'AmneziaWGTunnel$*' -ErrorAction SilentlyContinue | " +
-            "Where-Object {$_.Status -ne 'Stopped'} | Select-Object -ExpandProperty Name",
-            cancellation);
-        if (!string.IsNullOrWhiteSpace(activeServices))
-            throw new InvalidOperationException(
-                "В Windows уже работает туннель AmneziaWG. Отключите его перед запуском КВН.");
+        await AssertNoOtherAwgAsync(cancellation);
 
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).Substring(0, 12);
         var tunnelName = "KVN-" + id;
         var serviceName = "AmneziaWGTunnel$" + tunnelName;
         var existingService = await QueryServiceStatusAsync(serviceName, cancellation);
-        if (existingService != "MISSING")
-            throw new InvalidOperationException(
-                "Уже существует служба этого профиля. КВН не будет перезаписывать её: " + serviceName);
-
         var directory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KVN", "Profiles");
         Directory.CreateDirectory(directory);
         var copied = Path.Combine(directory, tunnelName + ".conf");
+        if (existingService != "MISSING")
+        {
+            await RemoveVerifiedStoppedServiceAsync(serviceName, copied, cancellation);
+            log?.Invoke("[КВН/AWG] Оставшаяся остановленная служба КВН удалена.");
+        }
         await File.WriteAllBytesAsync(copied, profile, cancellation);
+        var started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var attemptedInstall = false;
         try
         {
@@ -76,7 +131,23 @@ internal sealed class KvnAwgTunnel
                 {
                     _ownedServiceName = serviceName;
                     _ownedProfileCopy = copied;
-                    return;
+                    log?.Invoke("[КВН/AWG] Служба запущена; ожидаем рукопожатие и проверяем трафик.");
+                    var deadline = Stopwatch.StartNew();
+                    while (deadline.Elapsed < TimeSpan.FromSeconds(45))
+                    {
+                        var traffic = await KvnConnectivity.ProbeTcpAsync(tunnelName, cancellation);
+                        if (await HasFreshHandshakeAsync(started - 1, cancellation))
+                        {
+                            log?.Invoke("[КВН/AWG] Получено свежее рукопожатие.");
+                            if (traffic && await KvnConnectivity.ProbeHttpsAsync(tunnelName, "example.com", cancellation))
+                            {
+                                log?.Invoke("[КВН/AWG] IPv4 и HTTPS через туннель подтверждены.");
+                                return;
+                            }
+                        }
+                        await Task.Delay(1500, cancellation);
+                    }
+                    throw new InvalidOperationException("AWG: нет подтверждённого рукопожатия и интернет-трафика за 45 секунд.");
                 }
                 await Task.Delay(500, cancellation);
             }
@@ -92,7 +163,11 @@ internal sealed class KvnAwgTunnel
             }
             // Retain config when a service still refers to it.
             if (await QueryServiceStatusAsync(serviceName, CancellationToken.None) == "MISSING")
+            {
+                _ownedServiceName = null;
+                _ownedProfileCopy = null;
                 File.Delete(copied);
+            }
             throw;
         }
     }

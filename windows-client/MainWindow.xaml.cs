@@ -31,7 +31,7 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) => UptimeText.Text = _uptime.Elapsed.ToString(@"hh\:mm\:ss");
 
         _engine.Log += line => Ui(() => AppendLog(line));
-        _engine.StatusChanged += status => Ui(() => SetStatus(status));
+        _engine.StatusChanged += status => Ui(() => SetStatus(status == "Подключено" ? "Проверка интернета" : status));
         _engine.StatsChanged += (active, up, down) => Ui(() =>
         {
             WorkersStatus.Text = active.ToString();
@@ -74,7 +74,8 @@ public partial class MainWindow : Window
         _settings.Sni = SniBox.Text.Trim();
         _settings.TurnTransport = ComboText(TurnTransportBox, "udp");
         _settings.Obfs = ComboText(ObfsBox, "audio");
-        _settings.VkAuthMode = ComboText(VkAuthBox, "vkcalls");
+        _settings.VkHashMode = _settings.VkLoginEnabled ? "auto_js" : "manual";
+        _settings.VkAuthMode = _settings.VkLoginEnabled ? "auto_js" : ComboText(VkAuthBox, "vkcalls");
         _settings.CaptchaMode = ComboText(CaptchaBox, "auto");
         _settings.Fingerprint = ComboText(FingerprintBox, "chrome");
         _settings.ClientIds = ClientIdsBox.Text.Trim();
@@ -120,9 +121,17 @@ public partial class MainWindow : Window
         {
             EnsureSelectedProfileReady();
             SaveSettingsFromUi();
+            if (!EnsureVkAccount()) return;
+            await KvnAwgTunnel.AssertNoOtherAwgAsync();
             _csqttIpv6Guard = KvnIpv6Guard.Enable();
             AppendLog("[WFP] Динамическая защита IPv6 включена на время CSQTT.");
             await _engine.ConnectAsync(_settings);
+            if (_engine.IsRunning)
+            {
+                var ok = await KvnConnectivity.ProbeHttpsAsync("VPNSL", "example.com", CancellationToken.None);
+                AppendLog(ok ? "[КВН/CSQTT] HTTPS через VPN подтверждён." : "[КВН/CSQTT] Интернет через VPN не подтверждён.");
+                if (_engine.IsRunning) SetStatus(ok ? "Подключено" : "Нет интернета");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -331,7 +340,8 @@ public partial class MainWindow : Window
 
         var brushKey = status switch
         {
-            "Подключено" or "Туннель запущен" => "Success",
+            "Подключено" => "Success",
+            "Нет интернета" => "Warning",
             "Отключено" => "Muted",
             _ when status.StartsWith("Отключение", StringComparison.Ordinal) => "Warning",
             _ => "PrimarySoft",
@@ -347,7 +357,7 @@ public partial class MainWindow : Window
         AwgModeRadio.IsEnabled = canChangeProfile;
         CsqttModeRadio.IsEnabled = canChangeProfile;
         ActiveProfileSelector.IsEnabled = canChangeProfile;
-        if (status is "Подключено" or "Туннель запущен")
+        if (status is "Подключено" or "Нет интернета")
         {
             ConnectButton.ToolTip = "Отключить VPN";
             ConnectButton.IsEnabled = !_shutdownStarted;
@@ -466,6 +476,8 @@ public partial class MainWindow : Window
     {
         try
         {
+            _awgConnectCts?.Cancel();
+            while (_awgBusy) await Task.Delay(100);
             SaveSettingsFromUi();
             try { await _engine.DisconnectAsync(); }
             finally

@@ -8,6 +8,7 @@ public partial class MainWindow
 {
     private readonly KvnAwgTunnel _awgTunnel = new();
     private bool _awgBusy;
+    private CancellationTokenSource? _awgConnectCts;
     private bool _loadingKvnMode;
 
     private bool IsAwgMode =>
@@ -52,6 +53,8 @@ public partial class MainWindow
         finally { _loadingKvnMode = false; }
         AwgProfilePanel.Visibility = IsAwgMode ? Visibility.Visible : Visibility.Collapsed;
         CsqttTransportHint.Visibility = IsAwgMode ? Visibility.Collapsed : Visibility.Visible;
+        VkAuthPanel.Visibility = IsAwgMode ? Visibility.Collapsed : Visibility.Visible;
+        RefreshVkLoginStatus();
         RefreshSimpleProfiles();
         if (!IsAwgMode) RefreshConnectionSummary();
     }
@@ -95,21 +98,23 @@ public partial class MainWindow
                 EnsureSelectedProfileReady();
                 SaveSettingsFromUi();
                 SetStatus("Подключение");
-                await _awgTunnel.ConnectAsync(_settings.KvnAwgProfilePath);
-                AppendLog("[КВН/AWG] Служба AWG запущена. Интернет и IPv6 проверяются отдельно.");
-                SetStatus("Туннель запущен");
+                using var connectCts = new CancellationTokenSource();
+                _awgConnectCts = connectCts;
+                await _awgTunnel.ConnectAsync(_settings.KvnAwgProfilePath, connectCts.Token, AppendLog);
+                SetStatus("Подключено");
             }
         }
         catch (Exception ex)
         {
             AppendLog("[КВН/AWG] Ошибка: " + ex.Message);
-            SetStatus(_awgTunnel.IsActive ? "Туннель запущен" : "Отключено");
+            SetStatus(_awgTunnel.IsActive ? "Нет интернета" : "Отключено");
             if (!_shutdownStarted)
                 MessageBox.Show(this, ex.Message, "КВН — AmneziaWG",
                     MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
+            _awgConnectCts = null;
             _awgBusy = false;
             ConnectButton.IsEnabled = !_shutdownStarted;
             var canChange = !_shutdownStarted && !_engine.IsActive && !_awgTunnel.IsActive;

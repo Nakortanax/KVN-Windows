@@ -43,24 +43,8 @@ public partial class MainWindow
         else if (status.Equals("Отключено", StringComparison.Ordinal))
             CleanupWindowsTransportGuard();
 
-        Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
-        {
-            if (status.Equals("Подключение", StringComparison.Ordinal))
-            {
-                ConnectButton.Content = "Отменить подключение";
-                ConnectButton.IsEnabled = true;
-            }
-            else if (status.Equals("Подключено", StringComparison.Ordinal))
-            {
-                ConnectButton.Content = "Отключить";
-                ConnectButton.IsEnabled = true;
-            }
-            else if (status.Equals("Отключено", StringComparison.Ordinal))
-            {
-                ConnectButton.Content = "Подключить";
-                ConnectButton.IsEnabled = true;
-            }
-        }));
+        // The circular button content is owned by SetStatus; do not replace its XAML.
+
     }
 
     private void PrepareWindowsTransportGuard()
@@ -201,8 +185,8 @@ public partial class MainWindow
             var command =
                 $"$e=@(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '{prefix}' -InterfaceIndex {interfaceIndex} -ErrorAction SilentlyContinue | Where-Object {{ $_.NextHop -eq '{nextHop}' }}); " +
                 $"if ($e.Count -eq 0) {{ New-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {interfaceIndex} -NextHop '{nextHop}' -RouteMetric 0 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null; Write-Output 'ADDED' }} else {{ Write-Output 'EXISTS' }}";
-            RunGuardPowerShell(command);
-            lock (_transportGuardGate) _transportGuardPrefixes.Add(prefix);
+            var outcome = RunGuardPowerShell(command).Trim();
+            if (outcome == "ADDED") lock (_transportGuardGate) _transportGuardPrefixes.Add(prefix);
         }
     }
 

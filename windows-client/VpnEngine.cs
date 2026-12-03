@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -259,12 +260,12 @@ internal sealed class VpnEngine : IDisposable
 
         AddArg(info, "--listen", $"127.0.0.1:{port}");
         AddArg(info, "--peer", settings.Peer);
-        AddArg(info, "--vk", settings.VkHashes.Trim());
-        AddArg(info, "--vk-hash-mode", string.IsNullOrWhiteSpace(settings.VkHashMode) ? "manual" : settings.VkHashMode);
+        AddArg(info, "--vk", settings.VkLoginEnabled ? "" : settings.VkHashes.Trim());
+        AddArg(info, "--vk-hash-mode", settings.VkLoginEnabled ? "auto_js" : settings.VkHashMode);
         AddArg(info, "--workers", NormalizeWorkers(settings.Workers).ToString(CultureInfo.InvariantCulture));
         AddArg(info, "--device-id", settings.DeviceId);
         AddArg(info, "--password", settings.Password);
-        AddArg(info, "--vk-auth-mode", settings.VkAuthMode);
+        AddArg(info, "--vk-auth-mode", settings.VkLoginEnabled ? "auto_js" : settings.VkAuthMode);
         AddArg(info, "--captcha-mode", settings.CaptchaMode);
         AddArg(info, "--fingerprint", settings.Fingerprint);
         AddArg(info, "--client-ids", settings.ClientIds);
@@ -299,6 +300,20 @@ internal sealed class VpnEngine : IDisposable
             });
         };
         if (!process.Start()) throw new InvalidOperationException("Не удалось запустить client.exe");
+        if (settings.VkLoginEnabled)
+        {
+            // VPNSL 1.0.11 reads the token via stdin before normal control commands.
+            // Never put it in argv, environment variables or logs.
+            var session = KvnVkAccountStore.Load()
+                ?? throw new InvalidOperationException("VK: требуется повторный вход в аккаунт.");
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new { token = session.Token });
+            try
+            {
+                process.StandardInput.WriteLine("VK_JS_BOOTSTRAP:" + Convert.ToBase64String(payload));
+                process.StandardInput.Flush();
+            }
+            finally { CryptographicOperations.ZeroMemory(payload); }
+        }
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         _client = process;
@@ -329,6 +344,17 @@ internal sealed class VpnEngine : IDisposable
         const string prefix = "__CSQTT_EVENT__|";
         if (!line.StartsWith(prefix, StringComparison.Ordinal))
         {
+            // VPNSL 1.0.11: VK/TURN success does not imply GETCONF authorization.
+            if (line.Contains("device_mismatch", StringComparison.OrdinalIgnoreCase))
+            {
+                const string message = "CSQTT: сервер отклонил device_id. " +
+                    "Импортируйте профиль с зарегистрированным device_id. " +
+                    "Старую привязку на сервере не сбрасывайте.";
+                _lastClientError = message;
+                _configSource?.TrySetException(new InvalidOperationException(message));
+                Log?.Invoke("[GETCONF] " + message);
+                return;
+            }
             TryCaptureCredentialTransportEndpoints(line);
             TryCaptureTransportEndpoint(line);
             if (line.Contains("[ФАТАЛ]", StringComparison.OrdinalIgnoreCase) ||
@@ -372,9 +398,12 @@ internal sealed class VpnEngine : IDisposable
                     break;
                 case "ERROR":
                     var message = root.TryGetProperty("message", out var errorMessage) ? errorMessage.GetString().OrEmpty() : "Ошибка VPN";
+                    var isDeviceMismatch = message.Contains("device_mismatch", StringComparison.OrdinalIgnoreCase);
+                    if (isDeviceMismatch)
+                        message = "Сервер отклонил устройство: требуется ранее зарегистрированный device_id.";
                     _lastClientError = message;
                     Log?.Invoke($"[ОШИБКА] {message}");
-                    if (root.TryGetProperty("fatal", out var fatal) && fatal.GetBoolean())
+                    if (isDeviceMismatch || (root.TryGetProperty("fatal", out var fatal) && fatal.GetBoolean()))
                         _configSource?.TrySetException(new InvalidOperationException(message));
                     break;
                 case "NETWORK_SUSPECT":
@@ -1009,8 +1038,15 @@ internal sealed class VpnEngine : IDisposable
     {
         if (string.IsNullOrWhiteSpace(settings.Peer)) throw new ArgumentException("Укажите Peer в настройках подключения");
         if (string.IsNullOrWhiteSpace(settings.Password)) throw new ArgumentException("Укажите пароль подключения");
-        if (settings.VkHashMode != "auto_js" && string.IsNullOrWhiteSpace(settings.VkHashes)) throw new ArgumentException("Укажите хеши VK");
-        if (settings.VkHashMode == "auto_js") throw new NotSupportedException("Auto JS пока не включён в Windows UI. Выберите ручные хеши VK.");
+        if (settings.VkLoginEnabled)
+        {
+            if (KvnVkAccountStore.Load() is null)
+                throw new InvalidOperationException("Войдите в VK перед подключением.");
+        }
+        else if (string.IsNullOrWhiteSpace(settings.VkHashes))
+        {
+            throw new ArgumentException("Для ручного режима нужны VK-хеши.");
+        }
     }
 
     public void Dispose()
